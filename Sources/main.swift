@@ -959,6 +959,14 @@ final class ShotView: NSView, NSDraggingSource {
 
     required init?(coder: NSCoder) { fatalError("unsupported") }
 
+    /// Pins normally belong to an inactive, nonactivating panel. Accept the
+    /// initial press so a single click-drag can start a cross-app file drag.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// ShotView is transparent, which otherwise lets AppKit treat its drag as a
+    /// window move. The card owns the gesture and turns it into a file drag.
+    override var mouseDownCanMoveWindow: Bool { false }
+
     /// The card and image view are visual-only. Keep the close button interactive,
     /// but route the rest of the thumbnail's mouse sequence through ShotView so its
     /// click and drag handling cannot be swallowed by an NSImageView/NSControl.
