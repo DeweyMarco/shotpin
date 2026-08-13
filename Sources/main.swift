@@ -3,6 +3,7 @@ import CoreServices
 import Darwin
 import Foundation
 import ImageIO
+import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
 // ShotPin: keeps the newest screenshot pinned in the bottom-right corner of the
@@ -17,9 +18,33 @@ private enum Style {
     static let stackSpacing: CGFloat = 10
 }
 
-private let watchedExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "tiff", "gif", "pdf"]
+private let screenshotExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "tiff", "gif", "pdf"]
 private let recordingExtensions: Set<String> = ["mov", "mp4"]
+private let watchedExtensions = screenshotExtensions.union(recordingExtensions)
 private let shotFileManager = Foundation.FileManager()
+
+/// `screencaptureui` creates a movie before it has finished writing it. Size
+/// stability alone can therefore mistake a quiet interval for a completed
+/// recording, so require the writer to have closed the file before pinning it.
+private func isFileOpen(_ url: URL) -> Bool? {
+    let process = Process()
+    let output = Pipe()
+    let errors = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+    process.arguments = ["-t", url.path]
+    process.standardOutput = output
+    process.standardError = errors
+    do {
+        try process.run()
+        process.waitUntilExit()
+    } catch {
+        return nil
+    }
+    if process.terminationStatus == 0 { return true }
+    let errorData = errors.fileHandleForReading.readDataToEndOfFile()
+    if process.terminationStatus == 1 && errorData.isEmpty { return false }
+    return nil
+}
 
 // MARK: - Private capture workspace
 
@@ -755,29 +780,6 @@ final class CaptureWorkspace {
         return fileDevice == directoryDevice
     }
 
-    /// Cross-volume moves are copy-and-delete operations, so only start one after
-    /// no process has the recording open. An unavailable or inconclusive lsof check
-    /// is treated conservatively and retried by the stale-workspace queue.
-    private func isFileOpen(_ url: URL) -> Bool? {
-        let process = Process()
-        let output = Pipe()
-        let errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-        process.arguments = ["-t", url.path]
-        process.standardOutput = output
-        process.standardError = errors
-        do {
-            try process.run()
-            process.waitUntilExit()
-        } catch {
-            return nil
-        }
-        if process.terminationStatus == 0 { return true }
-        let errorData = errors.fileHandleForReading.readDataToEndOfFile()
-        if process.terminationStatus == 1 && errorData.isEmpty { return false }
-        return nil
-    }
-
     private func previousCaptureDirectory() -> URL {
         captureDirectory(location: appDefaults.string(forKey: Key.previousLocation),
                          existed: appDefaults.bool(forKey: Key.previousLocationExisted))
@@ -861,6 +863,7 @@ final class ShotView: NSView, NSDraggingSource {
     private static let copyQueue = DispatchQueue(label: "app.shotpin.copy-loader", qos: .userInitiated)
 
     let url: URL
+    private let isRecording: Bool
     private let imageView = NSImageView()
     private let card = NSView()
     private let closeButton = NSButton()
@@ -872,6 +875,7 @@ final class ShotView: NSView, NSDraggingSource {
 
     init(url: URL, image: NSImage, cardSize: NSSize) {
         self.url = url
+        self.isRecording = recordingExtensions.contains(url.pathExtension.lowercased())
         let total = NSSize(width: cardSize.width + Style.padding * 2,
                            height: cardSize.height + Style.padding * 2)
         super.init(frame: NSRect(origin: .zero, size: total))
@@ -901,6 +905,25 @@ final class ShotView: NSView, NSDraggingSource {
         imageView.layer?.masksToBounds = true
         card.addSubview(imageView)
 
+        if isRecording {
+            let playBadge = NSImageView(frame: NSRect(
+                x: (card.bounds.width - 44) / 2,
+                y: (card.bounds.height - 44) / 2,
+                width: 44,
+                height: 44
+            ))
+            playBadge.image = NSImage(systemSymbolName: "play.circle.fill",
+                                      accessibilityDescription: "Screen Recording")
+            playBadge.contentTintColor = .white
+            playBadge.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 38,
+                                                                          weight: .regular)
+            playBadge.wantsLayer = true
+            playBadge.layer?.shadowColor = NSColor.black.cgColor
+            playBadge.layer?.shadowOpacity = 0.6
+            playBadge.layer?.shadowRadius = 3
+            card.addSubview(playBadge)
+        }
+
         errorLabel.alignment = .center
         errorLabel.font = .systemFont(ofSize: 11, weight: .medium)
         errorLabel.textColor = .white
@@ -913,7 +936,9 @@ final class ShotView: NSView, NSDraggingSource {
         errorLabel.isHidden = true
         card.addSubview(errorLabel)
 
-        let glyph = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Delete Screenshot")
+        let deleteDescription = isRecording ? "Delete Recording" : "Delete Screenshot"
+        let glyph = NSImage(systemSymbolName: "xmark.circle.fill",
+                            accessibilityDescription: deleteDescription)
         closeButton.image = glyph
         closeButton.isBordered = false
         closeButton.bezelStyle = .inline
@@ -1001,10 +1026,14 @@ final class ShotView: NSView, NSDraggingSource {
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
         menu.addItem(withTitle: "Open", action: #selector(openFile), keyEquivalent: "")
-        menu.addItem(withTitle: "Copy Image", action: #selector(copyImage), keyEquivalent: "")
+        if !isRecording {
+            menu.addItem(withTitle: "Copy Image", action: #selector(copyImage), keyEquivalent: "")
+        }
         menu.addItem(withTitle: "Reveal in Finder", action: #selector(revealInFinder), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Delete Screenshot", action: #selector(trashFile), keyEquivalent: "")
+        menu.addItem(withTitle: isRecording ? "Delete Recording" : "Delete Screenshot",
+                     action: #selector(trashFile),
+                     keyEquivalent: "")
         menu.addItem(withTitle: "Dismiss", action: #selector(dismissPin), keyEquivalent: "")
         menu.addItem(withTitle: "Dismiss All", action: #selector(dismissAll), keyEquivalent: "")
         menu.addItem(.separator())
@@ -1019,7 +1048,7 @@ final class ShotView: NSView, NSDraggingSource {
             return
         }
         if !NSWorkspace.shared.open(url) {
-            showError("Couldn't open the screenshot")
+            showError(isRecording ? "Couldn't open the recording" : "Couldn't open the screenshot")
         }
     }
 
@@ -1069,7 +1098,7 @@ final class ShotView: NSView, NSDraggingSource {
             try shotFileManager.removeItem(at: url)
             dismissPin()
         } catch {
-            showError("Couldn't delete the screenshot")
+            showError(isRecording ? "Couldn't delete the recording" : "Couldn't delete the screenshot")
         }
     }
 
@@ -1210,6 +1239,18 @@ private enum ThumbnailLoader {
     private static let maxPixelDimension = Int(Style.maxDimension * 2)
 
     static func load(_ url: URL, completion: @escaping (NSImage?) -> Void) {
+        if recordingExtensions.contains(url.pathExtension.lowercased()) {
+            let request = QLThumbnailGenerator.Request(
+                fileAt: url,
+                size: CGSize(width: maxPixelDimension, height: maxPixelDimension),
+                scale: 1,
+                representationTypes: .thumbnail
+            )
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { thumbnail, _ in
+                DispatchQueue.main.async { completion(thumbnail?.nsImage) }
+            }
+            return
+        }
         queue.async {
             let image: NSImage? = autoreleasepool {
                 if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
@@ -1519,6 +1560,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Spotlight metadata and the file bytes both land slightly after the create
     /// event, so retry briefly before giving up or pinning on the fallback path.
+    /// Recordings can stay open for an arbitrary amount of time and are retried
+    /// until their writer closes the file.
     private func pin(url: URL,
                      identity: FileIdentity,
                      token: UUID,
@@ -1536,6 +1579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
         let nextStableSamples = size > 0 && size == lastSize ? stableSamples + 1 : 0
         let stable = nextStableSamples >= 2
+        let isRecording = recordingExtensions.contains(url.pathExtension.lowercased())
         let capture = isScreenCapture(url)
         let isPrivateCapture = CaptureWorkspace.shared.directory?.standardizedFileURL
             == url.deletingLastPathComponent().standardizedFileURL
@@ -1550,18 +1594,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Arbitrarily named screencapture CLI output normally carries Spotlight's
         // capture attribute and follows the authoritative branch above.
         let generatedNameFallback = capture == nil && hasGeneratedScreenshotName(url)
-        if (stable && isPrivateCapture)
+        let recordingComplete = !isRecording || (stable && isFileOpen(url) == false)
+        if recordingComplete && ((stable && isPrivateCapture)
             || (stable && capture == true)
-            || (exhausted && stable && generatedNameFallback) {
+            || (exhausted && stable && generatedNameFallback)) {
             show(url: url,
                  identity: identity,
                  token: token,
                  targetDisplayID: targetDisplayID,
-                 attempt: attempt,
-                 size: size)
+                 decodeAttempt: 0)
             return
         }
-        guard !exhausted else {
+        if isRecording, exhausted, size == 0, isFileOpen(url) == false {
+            pending.removeValue(forKey: identity)
+            handled.insert(identity)
+            return
+        }
+        guard isRecording || !exhausted else {
             pending.removeValue(forKey: identity)
             handled.insert(identity)
             return
@@ -1581,8 +1630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                       identity: FileIdentity,
                       token: UUID,
                       targetDisplayID: CGDirectDisplayID,
-                      attempt: Int,
-                      size: Int) {
+                      decodeAttempt: Int) {
         guard pending[identity] == token,
               shotFileManager.fileExists(atPath: url.path) else {
             pending.removeValue(forKey: identity)
@@ -1605,19 +1653,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             let maxAttempts = 20
-            guard attempt < maxAttempts else {
+            guard decodeAttempt < maxAttempts else {
                 self.pending.removeValue(forKey: identity)
                 self.handled.insert(identity)
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                self?.pin(url: url,
-                          identity: identity,
-                          token: token,
-                          targetDisplayID: targetDisplayID,
-                          attempt: attempt + 1,
-                          lastSize: size,
-                          stableSamples: 2)
+                self?.show(url: url,
+                           identity: identity,
+                           token: token,
+                           targetDisplayID: targetDisplayID,
+                           decodeAttempt: decodeAttempt + 1)
             }
         }
     }
