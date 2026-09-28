@@ -63,14 +63,16 @@ appear in screenshots.
 
 ## Private capture storage
 
-At launch, ShotPin remembers `com.apple.screencapture location`, redirects screenshots to
-a private per-run directory, and watches that directory for new captures. A normal quit
-restores the previous location and deletes pending captures; the next launch retires the
-workspace after a short grace period for any in-flight capture writer. If ShotPin was
-interrupted, its next launch restores the saved setting, starts a new isolated session,
-and queues the stale workspace for safe cleanup. Finished screen recordings are pinned
+At launch, ShotPin remembers the shared, screenshot, and screen recording destinations in
+`com.apple.screencapture`, redirects captures to a private per-run directory, and watches
+that directory for new files. This includes macOS versions that keep separate destinations
+for screenshots and recordings. A normal quit restores the previous locations and deletes
+pending captures; the next launch retires the workspace after a short grace period for
+any in-flight capture writer. If ShotPin was interrupted, its next launch restores the
+saved locations, starts a new isolated session, and queues the stale workspace for safe
+cleanup. Finished screen recordings are pinned
 with a video thumbnail; recordings that are still changing stay private until their writer
-closes the file. When ShotPin quits, it preserves recordings in the original screenshot
+closes the file. When ShotPin quits, it preserves recordings in the original recording
 location, deferring a cross-volume move when needed so the source remains recoverable.
 
 ## Install

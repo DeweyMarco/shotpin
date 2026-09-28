@@ -81,7 +81,39 @@ final class CaptureWorkspace {
         static let endedAt = "captureWorkspace.endedAt"
         static let previousLocation = "captureWorkspace.previousLocation"
         static let previousLocationExisted = "captureWorkspace.previousLocationExisted"
+        static let previousScreenshotLocation = "captureWorkspace.previousScreenshotLocation"
+        static let previousScreenshotLocationExisted = "captureWorkspace.previousScreenshotLocationExisted"
+        static let previousRecordingLocation = "captureWorkspace.previousRecordingLocation"
+        static let previousRecordingLocationExisted = "captureWorkspace.previousRecordingLocationExisted"
         static let staleWorkspaces = "captureWorkspace.staleWorkspaces"
+    }
+
+    private enum CapturePreference: CaseIterable {
+        case legacy, screenshot, recording
+
+        var name: String {
+            switch self {
+            case .legacy: return "location"
+            case .screenshot: return "location-screenshot"
+            case .recording: return "location-screenrecording"
+            }
+        }
+
+        var savedLocationKey: String {
+            switch self {
+            case .legacy: return Key.previousLocation
+            case .screenshot: return Key.previousScreenshotLocation
+            case .recording: return Key.previousRecordingLocation
+            }
+        }
+
+        var savedExistedKey: String {
+            switch self {
+            case .legacy: return Key.previousLocationExisted
+            case .screenshot: return Key.previousScreenshotLocationExisted
+            case .recording: return Key.previousRecordingLocationExisted
+            }
+        }
     }
 
     private struct StaleWorkspace {
@@ -89,17 +121,23 @@ final class CaptureWorkspace {
         let token: String?
         let previousLocation: String?
         let previousLocationExisted: Bool
+        let previousRecordingLocation: String?
+        let previousRecordingLocationExisted: Bool?
         let endedAt: Date
 
         init(path: String,
              token: String?,
              previousLocation: String?,
              previousLocationExisted: Bool,
+             previousRecordingLocation: String?,
+             previousRecordingLocationExisted: Bool?,
              endedAt: Date) {
             self.path = path
             self.token = token
             self.previousLocation = previousLocation
             self.previousLocationExisted = previousLocationExisted
+            self.previousRecordingLocation = previousRecordingLocation
+            self.previousRecordingLocationExisted = previousRecordingLocationExisted
             self.endedAt = endedAt
         }
 
@@ -111,6 +149,8 @@ final class CaptureWorkspace {
                       token: propertyList["token"] as? String,
                       previousLocation: propertyList["previousLocation"] as? String,
                       previousLocationExisted: existed,
+                      previousRecordingLocation: propertyList["previousRecordingLocation"] as? String,
+                      previousRecordingLocationExisted: propertyList["previousRecordingLocationExisted"] as? Bool,
                       endedAt: endedAt)
         }
 
@@ -122,6 +162,12 @@ final class CaptureWorkspace {
             ]
             if let token { value["token"] = token }
             if let previousLocation { value["previousLocation"] = previousLocation }
+            if let previousRecordingLocationExisted {
+                value["previousRecordingLocationExisted"] = previousRecordingLocationExisted
+            }
+            if let previousRecordingLocation {
+                value["previousRecordingLocation"] = previousRecordingLocation
+            }
             return value
         }
     }
@@ -170,7 +216,18 @@ final class CaptureWorkspace {
             try validateDirectory(ownershipRoot)
             try recoverInterruptedSession()
 
-            let previousLocation = currentCaptureLocation()
+            guard CFPreferencesAppSynchronize(captureDomain) else {
+                throw WorkspaceError.preferencesUpdateFailed
+            }
+            // Older ShotPin releases changed only `location`. Screenshot.app can
+            // retain its own destination keys pointing at a retired workspace.
+            let previousLegacyLocation = usableCaptureLocation(
+                currentCaptureLocation(for: .legacy), fallback: nil)
+            for preference in CapturePreference.allCases {
+                let location = usableCaptureLocation(currentCaptureLocation(for: preference),
+                                                     fallback: previousLegacyLocation)
+                savePreviousLocation(location, for: preference)
+            }
             let workspace = workspaceRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
             let token = UUID().uuidString
             try shotFileManager.createDirectory(at: workspace,
@@ -184,12 +241,6 @@ final class CaptureWorkspace {
             appDefaults.set(true, forKey: Key.active)
             appDefaults.set(workspace.path, forKey: Key.path)
             appDefaults.set(token, forKey: Key.token)
-            appDefaults.set(previousLocation != nil, forKey: Key.previousLocationExisted)
-            if let previousLocation {
-                appDefaults.set(previousLocation, forKey: Key.previousLocation)
-            } else {
-                appDefaults.removeObject(forKey: Key.previousLocation)
-            }
             guard appDefaults.synchronize() else {
                 throw WorkspaceError.preferencesUpdateFailed
             }
@@ -208,7 +259,7 @@ final class CaptureWorkspace {
     /// unwatched workspace.
     func activate() throws {
         guard ownsSession, let directory else { return }
-        guard setCaptureLocation(directory.path) else {
+        guard setCaptureLocations(directory.path) else {
             throw WorkspaceError.preferencesUpdateFailed
         }
     }
@@ -219,11 +270,18 @@ final class CaptureWorkspace {
     func maintainRedirect() -> Bool {
         guard ownsSession, let directory else { return false }
         guard CFPreferencesAppSynchronize(captureDomain) else { return false }
-        let current = currentCaptureLocation()
-        guard !locationsMatch(current, directory.path) else { return true }
-        savePreviousLocation(current)
+        var changed = false
+        for preference in CapturePreference.allCases {
+            let current = currentCaptureLocation(for: preference)
+            guard !locationsMatch(current, directory.path) else { continue }
+            let fallback = savedPreviousLocation(for: .legacy)
+            savePreviousLocation(usableCaptureLocation(current, fallback: fallback),
+                                 for: preference)
+            changed = true
+        }
+        guard changed else { return true }
         guard appDefaults.synchronize() else { return false }
-        return setCaptureLocation(directory.path)
+        return setCaptureLocations(directory.path)
     }
 
     func end(completion: @escaping () -> Void) {
@@ -232,7 +290,7 @@ final class CaptureWorkspace {
             return
         }
         appDefaults.set(Date(), forKey: Key.endedAt)
-        let restored = restorePreviousLocation(expectedWorkspace: workspace)
+        let restored = restorePreviousLocations(expectedWorkspace: workspace)
         if !restored {
             NSLog("ShotPin: could not restore the screenshot destination; recovery remains active")
         }
@@ -279,7 +337,7 @@ final class CaptureWorkspace {
     private func recoverInterruptedSession() throws {
         guard appDefaults.bool(forKey: Key.active) else { return }
         if let path = appDefaults.string(forKey: Key.path) {
-            guard restorePreviousLocation(expectedWorkspace: URL(fileURLWithPath: path)) else {
+            guard restorePreviousLocations(expectedWorkspace: URL(fileURLWithPath: path)) else {
                 throw WorkspaceError.preferencesUpdateFailed
             }
             enqueueStaleWorkspace(StaleWorkspace(
@@ -287,6 +345,8 @@ final class CaptureWorkspace {
                 token: appDefaults.string(forKey: Key.token),
                 previousLocation: appDefaults.string(forKey: Key.previousLocation),
                 previousLocationExisted: appDefaults.bool(forKey: Key.previousLocationExisted),
+                previousRecordingLocation: appDefaults.string(forKey: Key.previousRecordingLocation),
+                previousRecordingLocationExisted: appDefaults.object(forKey: Key.previousRecordingLocationExisted) as? Bool,
                 endedAt: (appDefaults.object(forKey: Key.endedAt) as? Date) ?? Date()
             ))
         }
@@ -302,8 +362,11 @@ final class CaptureWorkspace {
         cleanupQueue.async { [self] in
             let remaining = records.filter { record in
                 guard Date().timeIntervalSince(record.endedAt) >= 6 else { return true }
-                let destination = captureDirectory(location: record.previousLocation,
-                                                   existed: record.previousLocationExisted)
+                let destination = captureDirectory(
+                    location: record.previousRecordingLocationExisted == true
+                        ? record.previousRecordingLocation : record.previousLocation,
+                    existed: record.previousRecordingLocationExisted
+                        ?? record.previousLocationExisted)
                 return !discardWorkspace(at: URL(fileURLWithPath: record.path),
                                          token: record.token,
                                          destination: destination,
@@ -361,36 +424,61 @@ final class CaptureWorkspace {
     }
 
     @discardableResult
-    private func restorePreviousLocation(expectedWorkspace: URL) -> Bool {
+    private func restorePreviousLocations(expectedWorkspace: URL) -> Bool {
         guard CFPreferencesAppSynchronize(captureDomain) else { return false }
-        let current = currentCaptureLocation()
-        if !locationsMatch(current, expectedWorkspace.path) {
-            // A user or another tool changed the destination after our redirect.
-            // Preserve that choice rather than overwriting it with stale state.
-            savePreviousLocation(current)
-            return appDefaults.synchronize()
+        var restoredPreferences: [CapturePreference] = []
+        for preference in CapturePreference.allCases {
+            // Recovery records from older releases only contain the legacy key.
+            guard appDefaults.object(forKey: preference.savedExistedKey) != nil else { continue }
+            let current = currentCaptureLocation(for: preference)
+            if !locationsMatch(current, expectedWorkspace.path) {
+                // Preserve a destination changed by the user while ShotPin ran.
+                let fallback = savedPreviousLocation(for: .legacy)
+                savePreviousLocation(usableCaptureLocation(current, fallback: fallback),
+                                     for: preference)
+                continue
+            }
+            let previous = savedPreviousLocation(for: preference)
+            CFPreferencesSetAppValue(preference.name as CFString,
+                                     previous as CFString?, captureDomain)
+            restoredPreferences.append(preference)
         }
-        if appDefaults.bool(forKey: Key.previousLocationExisted),
-           let location = appDefaults.string(forKey: Key.previousLocation) {
-            return setCaptureLocation(location)
-        } else {
-            CFPreferencesSetAppValue("location" as CFString, nil, captureDomain)
-            guard CFPreferencesAppSynchronize(captureDomain) else { return false }
-            return currentCaptureLocation() == nil
+        guard CFPreferencesAppSynchronize(captureDomain) else { return false }
+        let restored = restoredPreferences.allSatisfy {
+            currentCaptureLocation(for: $0) == savedPreviousLocation(for: $0)
         }
+        let saved = appDefaults.synchronize()
+        return restored && saved
     }
 
-    private func currentCaptureLocation() -> String? {
-        CFPreferencesCopyAppValue("location" as CFString, captureDomain) as? String
+    private func currentCaptureLocation(for preference: CapturePreference) -> String? {
+        CFPreferencesCopyAppValue(preference.name as CFString, captureDomain) as? String
     }
 
-    private func savePreviousLocation(_ location: String?) {
-        appDefaults.set(location != nil, forKey: Key.previousLocationExisted)
+    private func savedPreviousLocation(for preference: CapturePreference) -> String? {
+        guard appDefaults.bool(forKey: preference.savedExistedKey) else { return nil }
+        return appDefaults.string(forKey: preference.savedLocationKey)
+    }
+
+    private func savePreviousLocation(_ location: String?, for preference: CapturePreference) {
+        appDefaults.set(location != nil, forKey: preference.savedExistedKey)
         if let location {
-            appDefaults.set(location, forKey: Key.previousLocation)
+            appDefaults.set(location, forKey: preference.savedLocationKey)
         } else {
-            appDefaults.removeObject(forKey: Key.previousLocation)
+            appDefaults.removeObject(forKey: preference.savedLocationKey)
         }
+    }
+
+    private func usableCaptureLocation(_ location: String?, fallback: String?) -> String? {
+        guard let location else { return nil }
+        let url = URL(fileURLWithPath: (location as NSString).expandingTildeInPath)
+            .standardizedFileURL
+        let root = workspaceRoot.standardizedFileURL
+        if url.deletingLastPathComponent() == root,
+           UUID(uuidString: url.lastPathComponent) != nil {
+            return fallback
+        }
+        return location
     }
 
     private func locationsMatch(_ lhs: String?, _ rhs: String) -> Bool {
@@ -401,14 +489,18 @@ final class CaptureWorkspace {
     }
 
     @discardableResult
-    private func setCaptureLocation(_ path: String) -> Bool {
-        CFPreferencesSetAppValue("location" as CFString, path as CFString, captureDomain)
+    private func setCaptureLocations(_ path: String) -> Bool {
+        for preference in CapturePreference.allCases {
+            CFPreferencesSetAppValue(preference.name as CFString, path as CFString,
+                                     captureDomain)
+        }
         guard CFPreferencesAppSynchronize(captureDomain) else { return false }
-        return locationsMatch(currentCaptureLocation(), path)
+        return CapturePreference.allCases.allSatisfy {
+            locationsMatch(currentCaptureLocation(for: $0), path)
+        }
     }
 
-    /// The screenshot preference also controls screen recordings made through
-    /// Command-Shift-5. Preserve those in the user's original destination while
+    /// Preserve recordings in the user's original recording destination while
     /// deleting screenshots and other private workspace contents.
     @discardableResult
     private func ownershipMarker(for workspace: URL) -> URL {
@@ -781,8 +873,11 @@ final class CaptureWorkspace {
     }
 
     private func previousCaptureDirectory() -> URL {
-        captureDirectory(location: appDefaults.string(forKey: Key.previousLocation),
-                         existed: appDefaults.bool(forKey: Key.previousLocationExisted))
+        let preference: CapturePreference =
+            appDefaults.object(forKey: Key.previousRecordingLocationExisted) == nil
+                ? .legacy : .recording
+        return captureDirectory(location: savedPreviousLocation(for: preference),
+                                existed: appDefaults.bool(forKey: preference.savedExistedKey))
     }
 
     private func captureDirectory(location: String?, existed: Bool) -> URL {
@@ -819,6 +914,10 @@ final class CaptureWorkspace {
         appDefaults.removeObject(forKey: Key.endedAt)
         appDefaults.removeObject(forKey: Key.previousLocation)
         appDefaults.removeObject(forKey: Key.previousLocationExisted)
+        appDefaults.removeObject(forKey: Key.previousScreenshotLocation)
+        appDefaults.removeObject(forKey: Key.previousScreenshotLocationExisted)
+        appDefaults.removeObject(forKey: Key.previousRecordingLocation)
+        appDefaults.removeObject(forKey: Key.previousRecordingLocationExisted)
     }
 }
 
