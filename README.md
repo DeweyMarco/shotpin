@@ -12,7 +12,7 @@ location when it quits.
 ```
 ┌───────────────────────┐
 │                       │   click  → open in the default app
-│      screenshot       │   drag   → drop repeatedly into apps or Finder
+│   screenshot/video    │   drag   → drop repeatedly into apps or Finder
 │                       │   hover  → ✕ to delete
 └───────────────────────┘   right-click → open, copy, reveal, delete, dismiss all
         bottom-right, no timer
@@ -47,31 +47,33 @@ one thing and leaves the native flow alone.
 
 ## Interactions
 
-- **Click** the pin: opens the temporary file in its default app and keeps the pin.
-- **Drag** the pin: drops the image into Slack, Messages, a browser, or another app and
+- **Click** the pin: opens the temporary screenshot or recording in its default app and keeps the pin.
+- **Drag** the pin: drops the capture into Slack, Messages, a browser, or another app and
   keeps the pin, so the same capture can be dragged more than once. Dropping into Finder
   creates a normal permanent copy there.
 - **Hover** the pin: an ✕ appears in the top-left corner; click it to permanently delete
-  the temporary screenshot and remove the pin.
-- **Right-click**: Open, Copy Image, Reveal in Finder, Delete Screenshot, Dismiss,
+  the temporary capture and remove the pin.
+- **Right-click**: Open, Copy Image (screenshots), Reveal in Finder, Delete, Dismiss,
   Dismiss All, Quit ShotPin.
 
-Nothing dismisses itself on a timer. Several screenshots in a row stack upward from the
+Nothing dismisses itself on a timer. Several captures in a row stack upward from the
 corner, oldest at the bottom, and pile up in place once the column runs out of room. Pins
 float above other windows and follow you across Spaces and full-screen apps, but don't
 appear in screenshots.
 
 ## Private capture storage
 
-At launch, ShotPin remembers `com.apple.screencapture location`, redirects screenshots to
-a private per-run directory, and watches that directory for new captures. A normal quit
-restores the previous location and deletes pending captures; the next launch retires the
-workspace after a short grace period for any in-flight capture writer. If ShotPin was
-interrupted, its next launch restores the saved setting, starts a new isolated session,
-and queues the stale workspace for safe cleanup. Screen recordings aren't pinned. ShotPin
-preserves them in the original screenshot location, while a recording that is still
-changing or needs a cross-volume copy stays recoverable until a later launch can move it
-safely.
+At launch, ShotPin remembers the shared, screenshot, and screen recording destinations in
+`com.apple.screencapture`, redirects captures to a private per-run directory, and watches
+that directory for new files. This includes macOS versions that keep separate destinations
+for screenshots and recordings. A normal quit restores the previous locations and deletes
+pending captures; the next launch retires the workspace after a short grace period for
+any in-flight capture writer. If ShotPin was interrupted, its next launch restores the
+saved locations, starts a new isolated session, and queues the stale workspace for safe
+cleanup. Finished screen recordings are pinned
+with a video thumbnail; recordings that are still changing stay private until their writer
+closes the file. When ShotPin quits, it preserves recordings in the original recording
+location, deferring a cross-volume move when needed so the source remains recoverable.
 
 ## Install
 

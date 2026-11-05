@@ -92,7 +92,7 @@ PLIST
 
 plutil -lint "$STAGED_APP/Contents/Info.plist"
 swiftc -O -target "${ARCH}-apple-macosx13.0" \
-  -framework AppKit -framework CoreServices \
+  -framework AppKit -framework CoreServices -framework QuickLookThumbnailing \
   -o "$BIN" "$ROOT/Sources/main.swift"
 
 codesign --force --sign - "$STAGED_APP"
