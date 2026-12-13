@@ -105,8 +105,9 @@ defaults write com.apple.screencapture show-thumbnail -bool true   # restore nat
 ```
 
 Logs are at `~/Library/Logs/ShotPin/shotpin.out.log` and
-`~/Library/Logs/ShotPin/shotpin.err.log`. After editing
-`Sources/main.swift`, run `./build.sh` and then the `kickstart` line.
+`~/Library/Logs/ShotPin/shotpin.err.log`. After editing `Sources/`, run `./test.sh`
+to check file handling and recovery and build a signed app in a temporary directory.
+To update the installed app, run `./build.sh` and then the `kickstart` line.
 
 ## Tuning
 

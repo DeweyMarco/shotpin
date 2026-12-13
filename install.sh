@@ -250,7 +250,8 @@ if ! unload_agent; then
 fi
 install -m 644 "$NEW_PLIST" "$PLIST"
 launchctl bootstrap "$DOMAIN" "$PLIST"
-launchctl kickstart -k "$SERVICE"
+# RunAtLoad may already have started ShotPin during bootstrap.
+launchctl kickstart "$SERVICE"
 
 INSTALL_COMPLETE=true
 printf 'ShotPin installed and running. Take a screenshot to test it.\n' || true
