@@ -491,6 +491,10 @@ final class DirectoryWatcher {
         let flags: FSEventStreamEventFlags
 
         var isFile: Bool { flags & UInt32(kFSEventStreamEventFlagItemIsFile) != 0 }
+        var isRemovedOrRenamed: Bool {
+            flags & UInt32(kFSEventStreamEventFlagItemRemoved
+                | kFSEventStreamEventFlagItemRenamed) != 0
+        }
         var isCreatedOrUpdated: Bool {
             flags & UInt32(kFSEventStreamEventFlagItemCreated
                 | kFSEventStreamEventFlagItemRenamed
@@ -567,7 +571,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminationSignalSources: [DispatchSourceSignal] = []
     private var terminationPending = false
     private var pending = Set<CaptureFile>()
-    private var handled = Set<CaptureFile>()
+    private var handled = HandledCaptures()
     private let recordingQueue = DispatchQueue(label: "app.shotpin.recording-check", qos: .utility)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -658,8 +662,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSLog("ShotPin: FSEvents reported dropped or invalidated events; rescanning")
             if !configureWatcher(force: true) { rescanWatchedDirectory() }
         }
-        for event in events where event.isFile && event.isCreatedOrUpdated {
-            consider(path: event.path)
+        for event in events where event.isFile {
+            if event.isRemovedOrRenamed {
+                handled.forgetIfStale(URL(fileURLWithPath: event.path).standardizedFileURL)
+            }
+            if event.isCreatedOrUpdated { consider(path: event.path) }
         }
     }
 
@@ -670,6 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
               ) else { return }
+        handled.retainPaths(Set(contents.map { $0.standardizedFileURL }))
         for url in contents { consider(path: url.path) }
     }
 

@@ -57,3 +57,22 @@ struct CaptureFile: Hashable {
         guard unlink(url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 }
+
+/// Rescans must skip every still-present capture, even for long recordings.
+/// Keep at most one identity per path and retire it when the file goes away.
+struct HandledCaptures {
+    private var files: [URL: CaptureFile] = [:]
+
+    func contains(_ file: CaptureFile) -> Bool { files[file.url] == file }
+
+    mutating func insert(_ file: CaptureFile) { files[file.url] = file }
+
+    mutating func forgetIfStale(_ url: URL) {
+        // A delayed removal event may arrive after a replacement was pinned.
+        if let known = files[url], !known.isCurrent { files[url] = nil }
+    }
+
+    mutating func retainPaths(_ paths: Set<URL>) {
+        files = files.filter { paths.contains($0.key) }
+    }
+}
