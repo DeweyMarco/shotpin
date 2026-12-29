@@ -8,6 +8,9 @@ defer { try? manager.removeItem(at: root) }
 let path = root.appendingPathComponent("capture.png")
 try Data([1]).write(to: path)
 let original = CaptureFile(path)!
+precondition(original.currentSize == 1)
+try Data([1, 2, 3]).write(to: path)
+precondition(original.currentSize == 3)
 var handled = HandledCaptures()
 handled.insert(original)
 handled.retainPaths([path])
@@ -15,6 +18,8 @@ precondition(handled.contains(original))
 try manager.moveItem(at: path, to: root.appendingPathComponent("renamed.png"))
 try Data([2]).write(to: path)
 let replacement = CaptureFile(path)!
+precondition(original.currentSize == nil)
+precondition(replacement.currentSize == 1)
 precondition(!handled.contains(replacement))
 handled.forgetIfStale(path)
 precondition(!handled.contains(original))

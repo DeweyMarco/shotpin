@@ -702,8 +702,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func check(_ file: CaptureFile, display: CGDirectDisplayID,
                        lastSize: Int = -1, stable: Int = 0, attempt: Int = 0) {
         guard pending.contains(file) else { return }
-        guard file.isCurrent,
-              let size = try? file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize else {
+        guard let size = file.currentSize else {
             pending.remove(file)
             return
         }

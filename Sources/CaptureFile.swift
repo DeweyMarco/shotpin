@@ -37,8 +37,12 @@ struct CaptureFile: Hashable {
     private let created: Date
 
     init?(_ url: URL) {
-        guard let attributes = try? shotFileManager.attributesOfItem(atPath: url.path),
-              attributes[.type] as? FileAttributeType == .typeRegular,
+        guard let attributes = try? shotFileManager.attributesOfItem(atPath: url.path) else { return nil }
+        self.init(url, attributes: attributes)
+    }
+
+    private init?(_ url: URL, attributes: [FileAttributeKey: Any]) {
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
               let device = attributes[.systemNumber] as? NSNumber,
               let inode = attributes[.systemFileNumber] as? NSNumber,
               let created = attributes[.creationDate] as? Date else { return nil }
@@ -46,6 +50,13 @@ struct CaptureFile: Hashable {
         self.device = device.uint64Value
         self.inode = inode.uint64Value
         self.created = created
+    }
+
+    // Take identity and size from the same snapshot on each stability check.
+    var currentSize: Int? {
+        guard let attributes = try? shotFileManager.attributesOfItem(atPath: url.path),
+              CaptureFile(url, attributes: attributes) == self else { return nil }
+        return attributes[.size] as? Int
     }
 
     var isCurrent: Bool { CaptureFile(url) == self }
